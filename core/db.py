@@ -28,6 +28,23 @@ def _get_secret(key: str) -> str:
     except Exception:
         raise RuntimeError(f"'{key}' not found in environment or Streamlit secrets.")
 
+def _normalize_subfolder(subfolder: str | None) -> str | None:
+    """
+    Normalize subfolder input.
+
+    None, "None", "null", and empty strings
+    all mean Google Drive root folder.
+    """
+    if subfolder is None:
+        return None
+
+    value = str(subfolder).strip()
+
+    if value.lower() in ("", "none", "null"):
+        return None
+
+    return value
+
 # =========================
 # Drive client
 # =========================
@@ -132,6 +149,8 @@ def save(filename: str, payload, subfolder: str | None = None):
     Otherwise, save directly inside the configured root folder.
     """
 
+    subfolder = _normalize_subfolder(subfolder)
+
     try:
         service = _get_drive_service()
         folder_id = _get_folder_id()
@@ -206,22 +225,28 @@ def save(filename: str, payload, subfolder: str | None = None):
 
 def load(filename: str, default=None, subfolder: str | None = None):
     """
-    Load JSON from Google Drive.
+    Load JSON data from Google Drive.
 
-    If subfolder is provided, search inside that Drive subfolder.
-    Falls back to the local data/ folder if Drive is unavailable
-    or the requested file does not exist.
+    If subfolder is provided, load from that subfolder.
+    Otherwise, load directly from the configured root folder.
+
+    Local fallback is allowed only for root-folder loads.
     """
+
+    subfolder = _normalize_subfolder(subfolder)
 
     try:
         service = _get_drive_service()
-        folder_id = _get_folder_id()
+        root_folder_id = _get_folder_id()
 
-        if subfolder:
+        # Resolve folder
+        folder_id = root_folder_id
+
+        if subfolder is not None:
             folder_id = _find_subfolder(
                 service,
                 subfolder,
-                folder_id,
+                root_folder_id,
             )
 
             if not folder_id:
@@ -231,43 +256,70 @@ def load(filename: str, default=None, subfolder: str | None = None):
                 )
                 return default
 
-        file_id = _find_file_id(service, filename, folder_id)
+        # Find file
+        file_id = _find_file_id(
+            service,
+            filename,
+            folder_id,
+        )
 
-        if file_id:
-            request = service.files().get_media(fileId=file_id)
-            buffer = io.BytesIO()
-            downloader = MediaIoBaseDownload(buffer, request)
+        if not file_id:
+            logger.warning(
+                "Drive file '%s' not found in %s.",
+                filename,
+                subfolder or "root",
+            )
+            return default if subfolder is not None else _load_local(filename, default)
 
-            done = False
-            while not done:
-                _, done = downloader.next_chunk()
+        # Download file
+        request = service.files().get_media(fileId=file_id)
 
-            buffer.seek(0)
-            return json.load(buffer)
+        file_buffer = io.BytesIO()
+        downloader = MediaIoBaseDownload(file_buffer, request)
 
-        logger.warning(
-            "Drive: %s not found. Checking local fallback.",
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+
+        # Parse JSON
+        file_buffer.seek(0)
+        data = json.load(file_buffer)
+
+        logger.info(
+            "Loaded Google Drive file: %s%s",
+            f"{subfolder}/" if subfolder else "",
             filename,
         )
 
-    except Exception as e:
-        logger.warning(
-            "Drive load failed for %s, trying local fallback: %s",
+        return data
+
+    except Exception:
+        logger.exception(
+            "Failed to load %s from Google Drive.",
             filename,
-            e,
         )
+
+        if subfolder is not None:
+            return default
+
+        return _load_local(filename, default)
+
+
+def _load_local(filename: str, default=None):
+    """Load JSON from local data directory as fallback."""
 
     local_path = DATA_DIR / filename
 
-    if local_path.exists():
-        try:
-            with open(local_path, "r", encoding="utf-8") as f:
-                return json.load(f)
+    if not local_path.exists():
+        return default
 
-        except (json.JSONDecodeError, OSError) as e:
-            logger.error("Local load failed for %s: %s", filename, e)
+    try:
+        with open(local_path, "r", encoding="utf-8") as file:
+            return json.load(file)
 
-    return default
+    except Exception:
+        logger.exception("Failed to load local file: %s", local_path)
+        return default
 
 
 def last_updated(
@@ -276,16 +328,22 @@ def last_updated(
 ) -> str | None:
     """Return last modified time of a Drive file."""
 
+    subfolder = _normalize_subfolder(subfolder)
+
     try:
         service = _get_drive_service()
         folder_id = _get_folder_id()
 
-        if subfolder:
-            folder_id = _find_or_create_subfolder(
+        # Resolve subfolder only when configured
+        if subfolder is not None:
+            folder_id = _find_subfolder(
                 service,
                 subfolder,
                 folder_id,
             )
+
+            if not folder_id:
+                return None
 
         file_id = _find_file_id(service, filename, folder_id)
 
@@ -314,6 +372,7 @@ def last_updated(
             e,
         )
 
+    # Local fallback
     local_path = DATA_DIR / filename
 
     if local_path.exists():

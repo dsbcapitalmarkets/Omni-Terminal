@@ -18,6 +18,9 @@ from core.utils import timestamp_str, nse_get, bse_get
 
 logger = logging.getLogger(__name__)
 
+# Google Drive universe folder
+UNIVERSE_DRIVE_FOLDER = "symbols"  # "symbols" or None
+
 # ── API Endpoints ─────────────────────────────────────────────────────────────
 
 NSE_URL = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol=NIFTY%20TOTAL%20MKT"
@@ -135,30 +138,38 @@ def run() -> dict:
         nse_symbols, nse_meta = fetch_nse_symbols()
         nse_count = len(nse_symbols)
 
-        save("nse_symbols.json", {
-            "status":     "ok",
-            "timestamp":  ts,
-            "source":     NSE_URL,
-            "count":      nse_count,
-            "index_name": nse_meta["index_name"],
-            "as_of":      nse_meta["timestamp"],
-            "advances":   nse_meta["advances"],
-            "declines":   nse_meta["declines"],
-            "unchanged":  nse_meta["unchanged"],
-            "symbols":    nse_symbols,
-        })
+        save(
+            "nse_symbols.json",
+            {
+                "status":     "ok",
+                "timestamp":  ts,
+                "source":     NSE_URL,
+                "count":      nse_count,
+                "index_name": nse_meta["index_name"],
+                "as_of":      nse_meta["timestamp"],
+                "advances":   nse_meta["advances"],
+                "declines":   nse_meta["declines"],
+                "unchanged":  nse_meta["unchanged"],
+                "symbols":    nse_symbols,
+            },
+            subfolder=UNIVERSE_DRIVE_FOLDER,
+        )
         logger.info(f"nse_symbols.json saved to Drive — {nse_count} symbols")
 
     except Exception as e:
         logger.error(f"NSE fetch/save failed: {e}")
         errors.append(f"NSE: {e}")
-        save("nse_symbols.json", {
-            "status":    "error",
-            "timestamp": ts,
-            "error":     str(e),
-            "count":     0,
-            "symbols":   [],
-        })
+        save(
+            "nse_symbols.json",
+            {
+                "status":    "error",
+                "timestamp": ts,
+                "error":     str(e),
+                "count":     0,
+                "symbols":   [],
+            },
+            subfolder=UNIVERSE_DRIVE_FOLDER,
+        )
 
     # Pause between NSE and BSE calls
     time.sleep(3)
@@ -169,25 +180,33 @@ def run() -> dict:
         bse_symbols = fetch_bse_symbols()
         bse_count   = len(bse_symbols)
 
-        save("bse_symbols.json", {
-            "status":    "ok",
-            "timestamp": ts,
-            "source":    BSE_URL,
-            "count":     bse_count,
-            "symbols":   bse_symbols,
-        })
+        save(
+            "bse_symbols.json",
+            {
+                "status":    "ok",
+                "timestamp": ts,
+                "source":    BSE_URL,
+                "count":     bse_count,
+                "symbols":   bse_symbols,
+            },
+            subfolder=UNIVERSE_DRIVE_FOLDER,
+        )
         logger.info(f"bse_symbols.json saved to Drive — {bse_count} symbols")
 
     except Exception as e:
         logger.error(f"BSE fetch/save failed: {e}")
         errors.append(f"BSE: {e}")
-        save("bse_symbols.json", {
-            "status":    "error",
-            "timestamp": ts,
-            "error":     str(e),
-            "count":     0,
-            "symbols":   [],
-        })
+        save(
+            "bse_symbols.json",
+            {
+                "status":    "error",
+                "timestamp": ts,
+                "error":     str(e),
+                "count":     0,
+                "symbols":   [],
+            },
+            subfolder=UNIVERSE_DRIVE_FOLDER,
+        )
 
     # ── Summary ───────────────────────────────────────────────────────────────
     result = {
