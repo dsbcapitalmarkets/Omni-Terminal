@@ -6,6 +6,7 @@ import {
   Building2,
   ExternalLink,
 } from "lucide-react";
+import StockLink from "../components/charts/StockLink";
 
 // ============================================================
 // TYPES
@@ -436,9 +437,10 @@ export default function Earnings() {
 
                         <td className="px-4 py-4">
 
-                          <span className="font-medium text-cyan-400">
-                            {result.symbol}
-                          </span>
+                          <StockLink
+                            symbol={result.symbol}
+                            className="font-medium text-cyan-400"
+                          />
 
                         </td>
 

@@ -2,7 +2,9 @@ import {
   BarChart3,
   BriefcaseBusiness,
   CalendarDays,
+  CandlestickChart,
   ChevronRight,
+  FlaskConical,
   LayoutDashboard,
   Menu,
   RefreshCw,
@@ -28,9 +30,12 @@ import SmartMoney from "./pages/SmartMoney";
 import PortfolioReview from "./pages/PortfolioReview";
 import GoldSilver from "./pages/GoldSilver";
 import Earnings from "./pages/Earnings";
+import MarketCharts from "./pages/MarketCharts";
+import BacktestingLab from "./pages/BacktestingLab";
 
 const navigation = [
   { label: "Dashboard", icon: LayoutDashboard, path: "/" },
+  { label: "Market Charts", icon: CandlestickChart, path: "/market-charts" },
   { label: "Market Breadth", icon: BarChart3, path: "/market-breadth" },
   { label: "Sector Rotation", icon: TrendingUp, path: "/sector-rotation" },
   { label: "Stock Screener", icon: Search, path: "/stock-screener" },
@@ -38,13 +43,14 @@ const navigation = [
   { label: "Portfolio", icon: BriefcaseBusiness, path: "/portfolio" },
   { label: "Gold / Silver", icon: TrendingUp, path: "/gold-silver" },
   { label: "Earnings", icon: CalendarDays, path: "/earnings" },
+  { label: "Backtesting Lab", icon: FlaskConical, path: "/backtesting-lab" },
 ];
 
 function App() {
   return (
-  <BrowserRouter basename={import.meta.env.BASE_URL}>
-    <Terminal />
-  </BrowserRouter>
+    <BrowserRouter basename={import.meta.env.BASE_URL}>
+      <Terminal />
+    </BrowserRouter>
   );
 }
 
@@ -74,10 +80,15 @@ function Terminal() {
             <Route path="/market-breadth" element={<MarketBreadth />} />
             <Route path="/sector-rotation" element={<SectorRotation />} />
             <Route path="/stock-screener" element={<StockScreener />} />
+            <Route path="/market-charts" element={<MarketCharts />} />
             <Route path="/smart-money" element={<SmartMoney />} />
             <Route path="/portfolio" element={<PortfolioReview />} />
             <Route path="/gold-silver" element={<GoldSilver />} />
             <Route path="/earnings" element={<Earnings />} />
+            <Route
+              path="/backtesting-lab"
+              element={<BacktestingLab />}
+            />
           </Routes>
         </main>
       </div>
@@ -104,7 +115,6 @@ function Sidebar({
         ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}
       `}
     >
-      {/* Logo */}
       <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5">
         <Link
           to="/"
@@ -128,7 +138,6 @@ function Sidebar({
         </button>
       </div>
 
-      {/* Navigation */}
       <nav className="p-3">
         <div className="mb-3 px-3 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
           Terminal
@@ -158,26 +167,19 @@ function Sidebar({
               `}
             >
               <Icon size={17} />
-
               <span>{item.label}</span>
 
               {active && (
-                <ChevronRight
-                  size={15}
-                  className="ml-auto"
-                />
+                <ChevronRight size={15} className="ml-auto" />
               )}
             </Link>
           );
         })}
       </nav>
 
-      {/* Data mode */}
       <div className="absolute bottom-0 w-full border-t border-slate-800 p-4">
         <div className="rounded-lg bg-slate-900 p-3">
-          <div className="text-xs text-slate-500">
-            Data mode
-          </div>
+          <div className="text-xs text-slate-500">Data mode</div>
 
           <div className="mt-1 flex items-center gap-2 text-sm font-medium">
             <span className="h-2 w-2 rounded-full bg-emerald-400" />
@@ -214,9 +216,7 @@ function Header({
         </button>
 
         <div>
-          <h1 className="text-base font-semibold">
-            {currentPage}
-          </h1>
+          <h1 className="text-base font-semibold">{currentPage}</h1>
 
           <p className="hidden text-xs text-slate-500 sm:block">
             Indian Equity Market Intelligence

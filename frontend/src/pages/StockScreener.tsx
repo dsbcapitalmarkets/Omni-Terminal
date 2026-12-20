@@ -7,6 +7,7 @@ import {
   Filter,
   TrendingUp,
 } from "lucide-react";
+import StockLink from "../components/charts/StockLink";
 
 // ============================================================
 // TYPES
@@ -540,9 +541,11 @@ export default function StockScreener() {
                     </td>
 
                     <td className="px-5 py-4">
-                      <span className="font-semibold text-white">
-                        {stock.symbol}
-                      </span>
+                      <StockLink
+                        symbol={stock.symbol}
+                        exchange={stock.exchange}
+                        className="font-semibold text-white"
+                      />
                     </td>
 
                     <td className="px-5 py-4">

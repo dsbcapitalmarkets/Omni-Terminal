@@ -72,8 +72,10 @@ OUTPUT_FILES = {
     "nse_sme": "nse_sme_symbols.json",
     "bse_sme": "bse_sme_symbols.json",
 }
+# {"EQ", "BE", "BZ", "RR"}
+NSE_MAINBOARD_SERIES = {"EQ"}
 
-NSE_MAINBOARD_SERIES = {"EQ", "BE", "BZ"}
+
 
 BSE_MAINBOARD_SERIES = {
     "A", "B", "X", "XT", "T", "Z"
@@ -82,6 +84,11 @@ BSE_MAINBOARD_SERIES = {
 # SME series observed in the exchange Bhavcopy data.
 NSE_SME_SERIES = {"SM", "ST", "SZ"}
 BSE_SME_SERIES = {"M", "MT", "MS"}
+
+# NSE series to exclude from all equity universes.
+# BE = Trade-to-Trade
+# RR = Rights Entitlements
+EXCLUDED_SECURITY_SERIES = {"BE", "RR"}
 
 # BSE E series contains exchange-traded fund instruments
 # in the supplied diagnostic data.
@@ -357,6 +364,21 @@ def valid_security_rows(df: pd.DataFrame) -> pd.DataFrame:
     df = df[
         ~df["TckrSymb"].str.endswith("NSETEST")
     ].copy()
+
+    # Exclude unwanted security series.
+    excluded_mask = df["SctySrs"].isin(
+        EXCLUDED_SECURITY_SERIES
+    )
+
+    excluded_count = excluded_mask.sum()
+
+    df = df[~excluded_mask].copy()
+
+    logger.info(
+        "Excluded security series (%s): %d records",
+        ", ".join(sorted(EXCLUDED_SECURITY_SERIES)),
+        excluded_count,
+    )
 
     return df
 

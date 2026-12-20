@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import StockLink from "../components/charts/StockLink";
 
 interface Holding {
   ticker: string;
@@ -479,9 +480,10 @@ export default function PortfolioReview() {
                     {/* Ticker */}
 
                     <td className="px-5 py-4">
-                      <span className="font-semibold text-white">
-                        {holding.ticker}
-                      </span>
+                      <StockLink
+                        symbol={holding.ticker}
+                        className="font-semibold text-white"
+                      />
                     </td>
 
                     {/* Price */}
