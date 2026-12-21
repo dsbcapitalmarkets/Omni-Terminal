@@ -99,6 +99,28 @@ def _find_subfolder(service, subfolder: str, parent_id: str):
 
     return folders[0]["id"] if folders else None
 
+
+def _resolve_subfolder_path(service, subfolder: str, root_folder_id: str):
+    """Resolve a nested Google Drive folder path without creating folders."""
+
+    folder_id = root_folder_id
+
+    for folder_name in Path(subfolder).parts:
+        if folder_name in ("/", "\\", ""):
+            continue
+
+        folder_id = _find_subfolder(
+            service,
+            folder_name,
+            folder_id,
+        )
+
+        if not folder_id:
+            return None
+
+    return folder_id
+
+
 def _find_or_create_subfolder(service, folder_name: str, parent_id: str) -> str:
     """Find a subfolder under parent_id or create it if it does not exist."""
 
@@ -141,27 +163,33 @@ def _find_or_create_subfolder(service, folder_name: str, parent_id: str) -> str:
 # =========================
 # Public API
 # =========================
+
 def save(filename: str, payload, subfolder: str | None = None):
     """
     Save JSON data to Google Drive.
 
-    If subfolder is provided, save inside that subfolder.
-    Otherwise, save directly inside the configured root folder.
+    Supports nested subfolders, e.g. "backtest/universes".
+    If subfolder is None, saves directly in the configured root folder.
     """
 
     subfolder = _normalize_subfolder(subfolder)
 
     try:
         service = _get_drive_service()
-        folder_id = _get_folder_id()
+        root_folder_id = _get_folder_id()
+        folder_id = root_folder_id
 
-        # Resolve destination folder
+        # Resolve destination folder (supports nested folders)
         if subfolder:
-            folder_id = _find_or_create_subfolder(
-                service,
-                subfolder,
-                folder_id,
-            )
+            for folder_name in Path(subfolder).parts:
+                if folder_name in ("/", "\\", ""):
+                    continue
+
+                folder_id = _find_or_create_subfolder(
+                    service,
+                    folder_name,
+                    folder_id,
+                )
 
         json_data = json.dumps(payload, indent=2, default=str)
         media = MediaIoBaseUpload(
@@ -173,7 +201,6 @@ def save(filename: str, payload, subfolder: str | None = None):
         file_id = _find_file_id(service, filename, folder_id)
 
         if file_id:
-            # Update existing file
             service.files().update(
                 fileId=file_id,
                 media_body=media,
@@ -186,7 +213,6 @@ def save(filename: str, payload, subfolder: str | None = None):
             )
 
         else:
-            # Create new file
             metadata = {
                 "name": filename,
                 "mimeType": "application/json",
@@ -208,9 +234,6 @@ def save(filename: str, payload, subfolder: str | None = None):
     except Exception:
         logging.exception("Failed to save %s to Google Drive", filename)
 
-        # Preserve existing local fallback for normal saves.
-        # For subfolder saves, fail explicitly rather than silently
-        # writing the requested Drive files to the local data folder.
         if subfolder:
             raise
 
@@ -221,6 +244,7 @@ def save(filename: str, payload, subfolder: str | None = None):
             json.dump(payload, file, indent=2, default=str)
 
         logging.warning("Saved locally instead: %s", local_path)
+
 
 
 def load(filename: str, default=None, subfolder: str | None = None):
@@ -239,11 +263,11 @@ def load(filename: str, default=None, subfolder: str | None = None):
         service = _get_drive_service()
         root_folder_id = _get_folder_id()
 
-        # Resolve folder
+        # Resolve folder path (supports nested folders)
         folder_id = root_folder_id
 
         if subfolder is not None:
-            folder_id = _find_subfolder(
+            folder_id = _resolve_subfolder_path(
                 service,
                 subfolder,
                 root_folder_id,
@@ -251,7 +275,7 @@ def load(filename: str, default=None, subfolder: str | None = None):
 
             if not folder_id:
                 logger.warning(
-                    "Drive subfolder '%s' not found.",
+                    "Drive subfolder path '%s' not found.",
                     subfolder,
                 )
                 return default
@@ -334,9 +358,10 @@ def last_updated(
         service = _get_drive_service()
         folder_id = _get_folder_id()
 
-        # Resolve subfolder only when configured
+        
+        # Resolve nested subfolder path
         if subfolder is not None:
-            folder_id = _find_subfolder(
+            folder_id = _resolve_subfolder_path(
                 service,
                 subfolder,
                 folder_id,

@@ -14,14 +14,21 @@ Responsibilities:
 import logging
 from datetime import date
 from typing import Any
+from urllib.parse import quote
 
 import pandas as pd
 
 from core.db import load
 from core.fetcher import fetch_ohlc
+from core.utils import nse_get
 
 logger = logging.getLogger(__name__)
 
+# Google Drive folder dedicated to backtesting.
+BACKTEST_FOLDER = "backtest"
+DRIVE_UNIVERSES_FOLDER = "backtest/universes"
+
+# Existing screener symbol files remain untouched.
 SYMBOLS_FOLDER = "symbols"
 
 UNIVERSE_FILES = {
@@ -37,9 +44,45 @@ UNIVERSE_FILES = {
     },
 }
 
-REQUIRED_COLUMNS = ["Open", "High", "Low", "Close", "Volume"]
+# NSE index identifiers used by getIndicesData.
+NSE_INDICES = {
+    "nifty_50": {
+        "name": "NIFTY 50",
+        "symbol": "NIFTY 50",
+    },
+    "nifty_next_50": {
+        "name": "NIFTY NEXT 50",
+        "symbol": "NIFTY NEXT 50",
+    },
+    "nifty_100": {
+        "name": "NIFTY 100",
+        "symbol": "NIFTY 100",
+    },
+    "nifty_200": {
+        "name": "NIFTY 200",
+        "symbol": "NIFTY 200",
+    },
+    "nifty_500": {
+        "name": "NIFTY 500",
+        "symbol": "NIFTY 500",
+    },
+    "nifty_total_market": {
+        "name": "NIFTY TOTAL MARKET",
+        "symbol": "NIFTY TOTAL MKT",
+    },
+}
 
+NSE_INDEX_URL = (
+    "https://www.nseindia.com/api/NextApi/apiClient/"
+    "marketWatchApi?functionName=getIndicesData&symbol={}"
+)
+
+REQUIRED_COLUMNS = ["Open", "High", "Low", "Close", "Volume"]
 DEFAULT_BATCH_SIZE = 100
+
+
+def _enum_value(value):
+    return value.value if hasattr(value, "value") else value
 
 
 def _extract_records(payload: Any) -> list[dict]:
@@ -56,43 +99,12 @@ def _extract_records(payload: Any) -> list[dict]:
     return []
 
 
-def _load_exchange_file(filename: str) -> list[dict]:
-    """Load one symbol file from the Google Drive symbols folder."""
-
-    payload = load(
-        filename,
-        default=None,
-        subfolder=SYMBOLS_FOLDER,
-    )
-
-    if payload is None:
-        raise FileNotFoundError(
-            f"{filename} not found in Google Drive/{SYMBOLS_FOLDER}."
-        )
-
-    records = _extract_records(payload)
-
-    if not records:
-        raise ValueError(
-            f"{filename} exists but contains no usable symbol records."
-        )
-
-    return records
-
-
 def _prepare_record(
     record: dict,
     exchange_name: str,
     is_mainboard: bool,
 ) -> dict | None:
-    """
-    Normalize a source record for backtesting.
-
-    NSE symbol-master records use 'symbol' rather than 'yahoo_symbol'.
-    NSE Yahoo tickers are derived by appending '.NS'.
-
-    BSE records continue to require an existing yahoo_symbol.
-    """
+    """Normalize source records into backtesting ticker records."""
 
     normalized = record.copy()
 
@@ -106,9 +118,10 @@ def _prepare_record(
     )
 
     if exchange_name == "NSE":
-        series = str(normalized.get("series") or "").strip().upper()
+        series = str(
+            normalized.get("series") or ""
+        ).strip().upper()
 
-        # The NSE mainboard file contains both EQ and BZ records.
         if is_mainboard and series and series != "EQ":
             return None
 
@@ -116,40 +129,204 @@ def _prepare_record(
             yahoo_symbol = f"{symbol}.NS"
 
     elif exchange_name == "BSE":
-        # Do not guess BSE Yahoo ticker mappings.
+        # Do not guess BSE Yahoo Finance mappings.
         if not yahoo_symbol:
             return None
 
     if not yahoo_symbol:
         return None
 
-    normalized["yahoo_symbol"] = yahoo_symbol
-
-    # Preserve the exchange symbol even if the source only had
-    # a Yahoo ticker.
     if not symbol:
-        normalized["symbol"] = yahoo_symbol
+        symbol = yahoo_symbol
+
+    normalized["symbol"] = symbol
+    normalized["yahoo_symbol"] = yahoo_symbol
 
     return normalized
 
 
-def load_universe(config) -> list[dict]:
+def load_nse_index_universe(universe: str) -> tuple[list[dict], dict]:
     """
-    Load the requested NSE/BSE universe.
+    Fetch current constituents of an NSE index.
 
-    NSE is preferred when the same ISIN appears on both exchanges.
-    BSE-only securities are retained.
-
-    SME and ETF instruments are optional.
-    Suspended securities are excluded.
+    This uses current membership, not historical index membership.
     """
 
-    exchange_value = config.exchange
+    universe_key = str(universe).strip().lower()
 
-    if hasattr(exchange_value, "value"):
-        exchange = str(exchange_value.value).upper()
-    else:
-        exchange = str(exchange_value).upper()
+    if universe_key not in NSE_INDICES:
+        raise ValueError(
+            f"Unsupported NSE index: {universe_key}. "
+            f"Available indices: {', '.join(NSE_INDICES)}"
+        )
+
+    index_config = NSE_INDICES[universe_key]
+    index_symbol = index_config["symbol"]
+
+    url = NSE_INDEX_URL.format(quote(index_symbol))
+
+    response = nse_get(url)
+    payload = response.get("data", {})
+
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"Unexpected NSE response for {index_symbol}."
+        )
+
+    adu = payload.get("aduCount", {})
+
+    metadata = {
+        "index_key": universe_key,
+        "index_name": index_config["name"],
+        "timestamp": payload.get("timestamp", ""),
+        "advances": adu.get("advances", 0),
+        "declines": adu.get("declines", 0),
+        "unchanged": adu.get("unchange", 0),
+        "source": "nse_api",
+    }
+
+    raw_records = payload.get("data", [])
+
+    if not isinstance(raw_records, list):
+        raise ValueError(
+            f"Invalid constituent list returned for {index_symbol}."
+        )
+
+    records = []
+
+    for item in raw_records:
+        if not isinstance(item, dict):
+            continue
+
+        # Priority 1 is the index summary row, not a constituent.
+        if item.get("priority") == 1:
+            continue
+
+        symbol = str(item.get("symbol") or "").strip().upper()
+
+        if not symbol:
+            continue
+
+        record = {
+            "symbol": symbol,
+            "identifier": item.get("identifier", ""),
+            "series": str(item.get("series") or "EQ").upper(),
+            "company": item.get("companyName", ""),
+            "industry": "",
+            "isin": "",
+            "listing_date": "",
+            "exchange": "NSE",
+            "yahoo_symbol": f"{symbol}.NS",
+            "is_fno": False,
+            "is_etf": False,
+            "is_suspended": False,
+        }
+
+        # Mainboard equity constituents only by default.
+        if record["series"] != "EQ":
+            continue
+
+        records.append(record)
+
+    # Avoid silently proceeding with a malformed or empty response.
+    if not records:
+        raise ValueError(
+            f"NSE returned no eligible constituents for {index_symbol}."
+        )
+
+    # Remove duplicate symbols.
+    unique = {
+        record["symbol"]: record
+        for record in records
+    }
+
+    result = list(unique.values())
+
+    metadata["constituent_count"] = len(result)
+
+    logger.info(
+        "NSE index %s: fetched %d constituents",
+        index_config["name"],
+        len(result),
+    )
+
+    return result, metadata
+
+
+def _load_drive_universe(universe: str) -> list[dict]:
+    """
+    Load a saved universe from Google Drive/backtest/universes.
+
+    Expected filenames:
+        nifty_50.json
+        nifty_100.json
+        nifty_500.json
+        nifty_total_market.json
+    """
+
+    filename = f"{universe}.json"
+
+    payload = load(
+        filename,
+        default=None,
+        subfolder=DRIVE_UNIVERSES_FOLDER,
+    )
+
+    if payload is None:
+        raise FileNotFoundError(
+            f"{filename} not found in Google Drive/"
+            f"{DRIVE_UNIVERSES_FOLDER}."
+        )
+
+    records = _extract_records(payload)
+
+    if not records:
+        raise ValueError(
+            f"{filename} contains no usable universe records."
+        )
+
+    result = []
+
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+
+        exchange = str(
+            record.get("exchange") or "NSE"
+        ).upper()
+
+        normalized = _prepare_record(
+            record=record,
+            exchange_name=exchange,
+            is_mainboard=True,
+        )
+
+        if normalized is None:
+            continue
+
+        if normalized.get("is_suspended", False):
+            continue
+
+        result.append(normalized)
+
+    if not result:
+        raise ValueError(
+            f"No eligible instruments found in {filename}."
+        )
+
+    return result
+
+
+def _load_legacy_exchange_universe(config) -> list[dict]:
+    """
+    Retain support for existing NSE/BSE symbol files.
+
+    This is used when Google Drive is selected with a legacy
+    exchange-based universe configuration.
+    """
+
+    exchange_value = _enum_value(config.exchange)
+    exchange = str(exchange_value).upper()
 
     if exchange == "NSE + BSE":
         exchange = "BOTH"
@@ -177,45 +354,13 @@ def load_universe(config) -> list[dict]:
         for filename in selected_files:
             is_mainboard = filename == files["mainboard"]
 
-            try:
-                exchange_records = _load_exchange_file(filename)
+            payload = load(
+                filename,
+                default=None,
+                subfolder=SYMBOLS_FOLDER,
+            )
 
-                prepared_count = 0
-
-                for record in exchange_records:
-                    if not isinstance(record, dict):
-                        continue
-
-                    normalized = _prepare_record(
-                        record=record,
-                        exchange_name=exchange_name,
-                        is_mainboard=is_mainboard,
-                    )
-
-                    if normalized is None:
-                        continue
-
-                    if normalized.get("is_suspended", False):
-                        continue
-
-                    if (
-                        normalized.get("is_etf", False)
-                        and not config.include_etfs
-                    ):
-                        continue
-
-                    records.append(normalized)
-                    prepared_count += 1
-
-                logger.info(
-                    "%s: loaded %d usable records from %s",
-                    exchange_name,
-                    prepared_count,
-                    filename,
-                )
-
-            except FileNotFoundError:
-                # Optional universe files may not exist.
+            if payload is None:
                 if filename in (files["sme"], files["etf"]):
                     logger.warning(
                         "Optional universe file unavailable: %s",
@@ -223,20 +368,43 @@ def load_universe(config) -> list[dict]:
                     )
                     continue
 
-                raise
+                raise FileNotFoundError(
+                    f"{filename} not found in Google Drive/"
+                    f"{SYMBOLS_FOLDER}."
+                )
 
-    # Deduplicate by ISIN, preferring NSE records.
+            source_records = _extract_records(payload)
+
+            for record in source_records:
+                if not isinstance(record, dict):
+                    continue
+
+                normalized = _prepare_record(
+                    record,
+                    exchange_name,
+                    is_mainboard,
+                )
+
+                if normalized is None:
+                    continue
+
+                if normalized.get("is_suspended", False):
+                    continue
+
+                if (
+                    normalized.get("is_etf", False)
+                    and not config.include_etfs
+                ):
+                    continue
+
+                records.append(normalized)
+
+    # Deduplicate by ISIN, preferring NSE.
     unique = {}
     missing_isin = []
 
     for record in records:
-        isin = record.get("isin")
-
-        if not isin:
-            missing_isin.append(record)
-            continue
-
-        isin = str(isin).strip().upper()
+        isin = str(record.get("isin") or "").strip().upper()
 
         if not isin:
             missing_isin.append(record)
@@ -245,7 +413,6 @@ def load_universe(config) -> list[dict]:
         if isin not in unique:
             unique[isin] = record
 
-    # Retain records without ISIN using exchange/ticker identity.
     seen_missing = set()
 
     for record in missing_isin:
@@ -263,12 +430,51 @@ def load_universe(config) -> list[dict]:
     if not result:
         raise ValueError("No eligible instruments found in the universe.")
 
+    return result
+
+
+def load_universe(config) -> list[dict]:
+    """
+    Resolve the constituent universe using the configured source.
+
+    NSE_API:
+        Fetch current constituents of the selected NSE index.
+
+    GOOGLE_DRIVE:
+        Load a saved index universe from backtest/universes.
+    """
+
+    source = str(
+        _enum_value(config.universe_source)
+    ).lower()
+
+    universe = str(config.universe).strip().lower()
+
+    if source == "nse_api":
+        if str(_enum_value(config.exchange)).upper() != "NSE":
+            raise ValueError(
+                "NSE API universe source supports NSE only."
+            )
+
+        records, _metadata = load_nse_index_universe(universe)
+
+    elif source == "google_drive":
+        records = _load_drive_universe(universe)
+
+    else:
+        raise ValueError(
+            f"Unsupported universe source: {source}"
+        )
+
     logger.info(
-        "Universe loaded: %d instruments",
-        len(result),
+        "Universe loaded: source=%s, universe=%s, instruments=%d",
+        source,
+        universe,
+        len(records),
     )
 
-    return result
+    return records
+
 
 
 def _required_period(start_date: date) -> str:
@@ -502,15 +708,24 @@ def fetch_historical_data(
     }
 
 
-def load_backtest_data(config) -> dict:
-    """
-    Complete data-loading pipeline for a backtest.
 
-    Returns:
-    - eligible instrument records
-    - historical OHLCV by Yahoo ticker
-    - loading diagnostics
-    """
+def load_backtest_data(config) -> dict:
+    """Complete data-loading pipeline for a backtest."""
+
+    historical_source = str(
+        _enum_value(config.historical_data_source)
+    ).lower()
+
+    if historical_source == "google_drive":
+        raise NotImplementedError(
+            "Google Drive historical OHLCV loading is planned "
+            "but has not been implemented yet."
+        )
+
+    if historical_source != "yfinance":
+        raise ValueError(
+            f"Unsupported historical data source: {historical_source}"
+        )
 
     universe = load_universe(config)
 
